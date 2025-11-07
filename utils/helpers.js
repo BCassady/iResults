@@ -88,7 +88,7 @@ async function cleanupInvalidChannels() {
   }
 }
 
-const processDriverResults = async (guild_id, driver_id, last_race_id) => {
+const processDriverResults = async (guild_id, driver_id, last_race_id, channel_id) => {
   // Limiter le nombre de traitements simultanés pour réduire la charge CPU
   if (currentProcessingCount >= MAX_CONCURRENT_DRIVERS) {
     console.log(`${LOG_MESSAGES.RACE_RESULTS_SKIPPED}: driver ${driver_id}`);
@@ -119,24 +119,18 @@ const processDriverResults = async (guild_id, driver_id, last_race_id) => {
 
         const embed = buildRaceResultsEmbed(lastRace, displayName, carName, iRatingChangeFormatted, client, driver_id);
 
-        const settings = await db.getGuildSettings(guild_id);
-        const channelId = settings?.channel_id;
-
-        if (channelId) {
-          const channel = client.channels.cache.get(channelId);
+        if (channel_id) {
+          const channel = client.channels.cache.get(channel_id);
           if (!channel) {
-            console.error(`Channel ${channelId} not found in guild ${guild_id}`);
-            // Supprimer automatiquement l'entrée si le channel n'existe plus
-            await db.removeGuild(guild_id);
+            console.error(`Channel ${channel_id} not found in guild ${guild_id}`);
+            await db.removeTrackedDriver(guild_id, driver_id);
             return;
           }
 
           const permissions = channel.permissionsFor(client.user);
           if (!permissions?.has(['ViewChannel', 'SendMessages', 'EmbedLinks'])) {
-            console.error(`Missing required permissions in channel ${channelId} (${channel.name}) in guild ${guild_id}`);
-            
-            // Remove tracking entry due to permission issues
-            await db.removeGuild(guild_id);
+            console.error(`Missing required permissions in channel ${channel_id} (${channel.name}) in guild ${guild_id}`);
+            await db.removeTrackedDriver(guild_id, driver_id);
             return;
           }
 
@@ -144,7 +138,7 @@ const processDriverResults = async (guild_id, driver_id, last_race_id) => {
             await channel.send({ embeds: [embed] });
             await db.updateLastRaceId(driver_id, lastRace.subsession_id);
           } catch (error) {
-            console.error(`Failed to send message in channel ${channelId}: ${error.message}`);
+            console.error(`Failed to send message in channel ${channel_id}: ${error.message}`);
             return;
           }
         }
@@ -170,8 +164,8 @@ async function publishRaceResults() {
       const promises = batch.map(async (row, index) => {
         // Ajouter un délai progressif pour étaler la charge
         await new Promise(resolve => setTimeout(resolve, index * CONCURRENCY.BATCH_ITEM_DELAY));
-        const { guild_id, driver_id, last_race_id } = row;
-        return processDriverResults(guild_id, driver_id, last_race_id);
+        const { guild_id, driver_id, last_race_id, channel_id } = row;
+        return processDriverResults(guild_id, driver_id, last_race_id, channel_id);
       });
       
       await Promise.all(promises);
